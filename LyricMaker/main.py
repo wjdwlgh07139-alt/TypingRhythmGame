@@ -27,7 +27,7 @@ def align_syllables(whisper_syllables, real_syllables):
                 aligned.append(("", r_syl))  # Whisper 음절이 없으면 빈 문자열
     return aligned
 
-def audio_to_lrc_json(audio_path, lyrics_path, output_lrc, output_json):
+def audio_to_lrc_json(audio_path, lyrics_path, output_json):
     model = whisper.load_model("small")
 
     # 오디오 변환
@@ -35,7 +35,11 @@ def audio_to_lrc_json(audio_path, lyrics_path, output_lrc, output_json):
     audio.export("temp.wav", format="wav")
 
     # Whisper segment 추출
-    result = model.transcribe("temp.wav", language="ko")
+    result = model.transcribe(
+        "temp.wav", 
+        language="ko", 
+        word_timestamps=True,  # 단어별 시작/종료 시간 추출
+    )
     segments = result["segments"]
 
     all_whisper_syllables = []
@@ -54,41 +58,48 @@ def audio_to_lrc_json(audio_path, lyrics_path, output_lrc, output_json):
             all_whisper_syllables.append((syl, start_time, syl_duration))
         segment_times.append((seg["start"], seg["end"], len(syllables)))
 
-    # 실제 가사 로드
-    real_syllables = load_real_lyrics(lyrics_path)
+    # 3. 실제 가사 파일 로드 (문장 단위)
+    with open(lyrics_path, "r", encoding="utf-8") as f:
+        real_sentences = [line.strip() for line in f if line.strip()]
+    # 4. 데이터 매칭 및 구조화
+    final_data = []
+    
+    # Whisper의 세그먼트와 실제 가사 문장을 매칭
+    # (일반적으로 노래 한 줄 = Whisper 세그먼트 하나가 대응됨)
+    for i, real_text in enumerate(real_sentences):
+        if i < len(segments):
+            seg = segments[i]
+            
+            sentence_node = {
+                "id": i + 1,
+                "startTime": round(seg["start"], 3),
+                "endTime": round(seg["end"], 3),
+                "sentence": real_text,
+                "syllables": []
+            }
+            
+            # 문장 내 음절 시간 계산 (균등 배분)
+            syllables = list(real_text.replace(" ", "")) # 공백 제외 글자만
+            if syllables:
+                duration = seg["end"] - seg["start"]
+                syl_duration = duration / len(syllables)
+                
+                for j, char in enumerate(syllables):
+                    sentence_node["syllables"].append({
+                        "char": char,
+                        "time": round(seg["start"] + (j * syl_duration), 3)
+                    })
+            
+            final_data.append(sentence_node)
 
-    # Whisper 음절과 실제 가사 정렬
-    whisper_only = [syl for syl, _, _ in all_whisper_syllables]
-    aligned = align_syllables(whisper_only, real_syllables)
-
-    # LRC/JSON 생성
-    lrc_lines = []
-    json_segments = []
-    for i, (w_syl, r_syl) in enumerate(aligned):
-        start_time = all_whisper_syllables[i][1] if i < len(all_whisper_syllables) else 0
-        duration = all_whisper_syllables[i][2] if i < len(all_whisper_syllables) else 0.5
-        start_min = int(start_time // 60)
-        start_sec = start_time % 60
-        timestamp = f"[{start_min:02d}:{start_sec:05.2f}]"
-        lrc_lines.append(f"{timestamp}{r_syl}")
-        json_segments.append({
-            "start": start_time,
-            "end": start_time + duration,
-            "text": r_syl
-        })
-
-    with open(output_lrc, "w", encoding="utf-8") as f:
-        for line in lrc_lines:
-            f.write(line + "\n")
-
+    # 5. JSON 저장
     with open(output_json, "w", encoding="utf-8") as f:
-        json.dump(json_segments, f, ensure_ascii=False, indent=2)
+        json.dump(final_data, f, ensure_ascii=False, indent=2)
 
-    print(f"LRC 파일 생성 완료: {output_lrc}")
-    print(f"JSON 파일 생성 완료: {output_json}")
+    print(f"게임용 문장 데이터 생성 완료: {output_json}")
 
 
 if __name__ == "__main__":
     audio_file = "song.mp3"
     lyrics_file = "lyric.txt"
-    audio_to_lrc_json(audio_file, lyrics_file, "output_song.lrc", "output_song.json")
+    audio_to_lrc_json(audio_file, lyrics_file, "output_song.json")
