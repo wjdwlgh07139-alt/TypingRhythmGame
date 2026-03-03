@@ -1,6 +1,7 @@
 ﻿@page "/typing-game"
 @inject IJSRuntime JS
 @inject HttpClient Http
+@using TypingGame.Client.Models
 
 <h1 class="mb-4">리듬 타이핑 게임</h1>
 
@@ -8,158 +9,130 @@
 
 <div class="mb-3">
     <button @onclick="Play" class="btn btn-primary">▶ 재생</button>
-    <button @onclick="Pause" class="btn btn-secondary">⏸ 일시정지</button>
 </div>
-@if (TimingList == null)
+
+@if (sentences == null)
 {
-    <p>⏳ 로딩 중...</p>
+    <p>⏳ 가사 데이터를 불러오는 중...</p>
 }
-else if (currentIndex < TimingList.Count)
+else if (currentSentenceIndex < sentences.Count)
 {
-    <div class="p-4 border rounded bg-light shadow-sm mb-4">
-        <h3>현재 글자: <span class="text-primary">@TimingList[currentIndex].Text</span></h3>
-        <p class="text-muted">
-            시간 (@TimingList[currentIndex].Start.ToString("F2") ~ @TimingList[currentIndex].End.ToString("F2"))
-        </p>
-        <p class="fs-5">@message</p>
+    var currentSentence = sentences[currentSentenceIndex];
+    
+    <div class="p-4 border rounded bg-dark text-white shadow-sm mb-4">
+        <div class="fs-2 mb-3">
+            @for (int i = 0; i < currentSentence.Syllables.Count; i++)
+            {
+                var syl = currentSentence.Syllables[i];
+                // 이미 입력한 글자, 현재 입력할 글자, 앞으로 올 글자 색상 구분
+                <span style="color: @(i < currentSyllableIndex ? "#28a745" : (i == currentSyllableIndex ? "#ffc107" : "#6c757d"))">
+                    @syl.Char
+                </span>
+            }
+        </div>
+        
+        <p class="text-info">@message</p>
     </div>
 
     <input class="form-control form-control-lg"
-           placeholder="입력하세요..."
+           placeholder="위 노란색 글자를 입력하세요!"
            @oninput="OnInput"
            value="@userInput"
            autofocus />
 }
-else
-{
-    <div class="alert alert-success">
-        <h3>🎉 완료!</h3>
-        <p>모든 가사를 입력했습니다!</p>
-    </div>
-}
 
 @code {
-
-    // ====== 가사 데이터 예제 ======
-    record LyricSegment(double Start, double End, string Text);
-
-    private List<LyricSegment> TimingList;
-    private PeriodicTimer loop;
-    /*
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (firstRender)
-        {
-            TimingList = await Http.GetFromJsonAsync<List<LyricSegment>>("timing/song1.json");
-
-            loop = new PeriodicTimer(TimeSpan.FromMilliseconds(16));
-
-            _ = Task.Run(async () =>
-            {
-                while (await loop.WaitForNextTickAsync())
-                    await CheckTiming();
-            });
-        }
-    }
-    */
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (firstRender)
-        {
-            try
-            {
-                TimingList = await Http.GetFromJsonAsync<List<LyricSegment>>(
-                    "timing/song1.json"
-                );
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("JSON LOAD ERROR: " + ex);
-            }
-
-            StateHasChanged();   // 화면 갱신
-        }
-    }
-
-
-    private int currentIndex = 0;
-    private string message = "";
+    private List<Sentence> sentences = new();
+    private int currentSentenceIndex = 0;
+    private int currentSyllableIndex = 0; // 문장 내 현재 글자 위치
     private string userInput = "";
+    private string message = "";
 
-    // ======= 오디오 제어 =======
-    private async Task Play()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        await JS.InvokeVoidAsync("music_controls.play");
-    }
-
-    private async Task Pause()
-    {
-        await JS.InvokeVoidAsync("music_controls.pause");
-    }
-    private async Task SetAudio(string file)
-    {
-        await JS.InvokeVoidAsync("music_controls.setSource", file);
-    }
-
-
-    // ======= 타이밍 검사 로직 =======
-    private async Task<double> GetCurrentTime()
-    {
-        return await JS.InvokeAsync<double>("music_controls.getCurrentTime");
-    }
-
-    private async Task CheckTiming()
-    {
-        if (TimingList == null || TimingList.Count == 0)
-            return;
-        if (currentIndex >= TimingList.Count)
-            return;
-
-        double now = await GetCurrentTime();
-        var note = TimingList[currentIndex];
-
-        // 시간이 지나면 MISS 처리
-        if (now > note.End)
+        if (firstRender)
         {
-            message = $"{note.Text} → MISS";
-            currentIndex++;
-            userInput = "";
-
-            InvokeAsync(StateHasChanged);
+            try{
+                var data = await Http.GetFromJsonAsync<List<Sentence>>("timing/song1.json");
+                if(data != null){
+                    sentences = data;
+                }else{
+                    sentences = new();
+                }
+            }catch(Exception ex){
+                Console.WriteLine($"데이터 로드 실패: {ex.Message}");
+                sentences = new(); // 에러 발생 시 빈 리스트로 초기화하여 null 에러 방지
+                message = "데이터를 불러오지 못했습니다.";
+            }
+            
+            
+            
+            
+            StateHasChanged();
+            // 타이머 시작 (시간 만료 체크용)
+            _ = StartGameLoop();
         }
     }
 
-    // ======= 입력 처리 =======
+    private async Task StartGameLoop()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+        while (await timer.WaitForNextTickAsync())
+        {
+            await CheckAutoProgress();
+        }
+    }
+
+    private async Task CheckAutoProgress()
+    {
+        if (sentences == null || currentSentenceIndex >= sentences.Count) return;
+
+        double now = await JS.InvokeAsync<double>("music_controls.getCurrentTime");
+        var currentSentence = sentences[currentSentenceIndex];
+
+        // 문장 시간이 완전히 지났다면 다음 문장으로 강제 이동
+        if (now > currentSentence.EndTime)
+        {
+            NextSentence();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
     private async void OnInput(ChangeEventArgs e)
     {
-        if (TimingList == null || currentIndex >= TimingList.Count)
-            return;
-        userInput = e.Value?.ToString() ?? "";
-        if (currentIndex >= TimingList.Count) return;
+        string input = e.Value?.ToString() ?? "";
+        if (string.IsNullOrEmpty(input)) return;
 
-        double now = await GetCurrentTime();
-        var note = TimingList[currentIndex];
+        var currentSentence = sentences[currentSentenceIndex];
+        var targetSyllable = currentSentence.Syllables[currentSyllableIndex];
 
-        // 아직 타이밍이 오지 않음
-        if (now < note.Start) return;
-
-        // 정확 입력
-        if (userInput == note.Text)
+        // 입력한 마지막 글자가 정답과 일치하는지 확인
+        if (input.EndsWith(targetSyllable.Char))
         {
-            message = $"{note.Text} → HIT!";
-            currentIndex++;
-            userInput = "";
-            InvokeAsync(StateHasChanged);
-            return;
+            currentSyllableIndex++;
+            message = "HIT!";
+            
+            // 문장의 모든 글자를 다 쳤다면 다음 문장으로
+            if (currentSyllableIndex >= currentSentence.Syllables.Count)
+            {
+                NextSentence();
+            }
+        }
+        else
+        {
+            message = "WRONG!";
         }
 
-        // 시간이 지났는데 틀렸으면 MISS
-        if (now > note.End)
-        {
-            message = $"{note.Text} → MISS";
-            currentIndex++;
-            userInput = "";
-            InvokeAsync(StateHasChanged);
-        }
+        userInput = ""; // 입력창 비우기 (타이핑 게임 스타일)
+        StateHasChanged();
     }
+
+    private void NextSentence()
+    {
+        currentSentenceIndex++;
+        currentSyllableIndex = 0;
+        message = "Next Line!";
+    }
+
+    private async Task Play() => await JS.InvokeVoidAsync("music_controls.play");
 }
